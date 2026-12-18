@@ -29,3 +29,4 @@ input:focus-visible { outline: none; }
   *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; transition-delay: 0ms !important; }
 }
 [hidden] { display: none !important; }  /* beats component display rules (e.g. #claude flex) */
+.cg0 { stop-color: var(--violet); } .cg1 { stop-color: var(--accent); }  /* Claude ring gradient follows the accent */

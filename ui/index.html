@@ -29,7 +29,20 @@ body.in-pad #hints, body.in-key #hints { opacity: 1; transform: none; }
 .gl.xbox.b-a, .gl.xbox.b-b, .gl.xbox.b-x, .gl.xbox.b-y { font-size: 14px; font-weight: 700; }
 
 /* home tiles */
-.stage { position: absolute; left: 0; right: 0; top: 47%; transform: translateY(-58%); }
+.stage { position: absolute; left: 0; right: 0; top: 47%; transform: translateY(-58%); transition: transform .5s var(--ease); }
+/* couch mode: a controller was used last, so everything reads from across the room */
+body.in-pad .stage { transform: translateY(-58%) scale(1.12); }
+#bar { transition: opacity .5s var(--ease); } body.in-pad #bar { opacity: .5; }
+/* game backdrop: Steam hero art behind a focused game, two layers to cross-fade */
+#hero i { position: fixed; inset: 0; z-index: 0; background: center / cover no-repeat; opacity: 0; transition: opacity .7s var(--ease); pointer-events: none; }
+#hero i.on { opacity: .22; filter: brightness(.7) saturate(.85); }  /* keep bright hero art from washing out the dark theme */
+#padbat { display: flex; align-items: center; gap: 6px; padding: 0 8px; color: var(--dim); font-size: 12px; }
+#padbat svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+#padbat .lv { display: flex; gap: 2px; } #padbat .lv b { width: 4px; height: 12px; border-radius: 1px; background: var(--line); }
+#padbat .lv b.on { background: var(--ink-2); } #padbat.low .lv b.on { background: var(--hot); }
+.qi .sws { display: flex; gap: 8px; margin-left: auto; } .qi .sws i { width: 18px; height: 18px; border-radius: 50%; cursor: pointer; }
+.qi .sws i.cur { box-shadow: 0 0 0 2px #07080c, 0 0 0 4px var(--ring); }
+.qi .opt { margin-left: auto; color: var(--dim); }
 #home { display: flex; justify-content: center; gap: 44px; transition: opacity .45s var(--ease), filter .45s var(--ease), transform .55s var(--ease); }
 #home.out { opacity: 0; filter: blur(10px); transform: scale(.92); pointer-events: none; }
 .tile { width: 300px; height: 352px; border-radius: 26px; background: var(--glass); border: 1px solid var(--line);
@@ -264,6 +277,7 @@ body.ambient #ambient { opacity: 1; }
 </head>
 <body>
 <canvas id="bg"></canvas>
+<div id="hero"><i></i><i></i></div>
 <div class="vignette"></div>
 <main>
   <div id="hint"></div>
@@ -290,7 +304,7 @@ body.ambient #ambient { opacity: 1; }
     <div id="stats"></div>
     <div id="claude" class="w" title="Claude Code on this PC: tokens in the current 5-hour window (cache reads not counted). 100% = your busiest past window unless claudeLimitTokens is set in config.json.">
       <div style="position:relative;display:grid;place-items:center">
-        <svg viewBox="0 0 72 72"><defs><linearGradient id="cg"><stop offset="0" stop-color="#9d7cd8"/><stop offset="1" stop-color="#7aa2f7"/></linearGradient></defs>
+        <svg viewBox="0 0 72 72"><defs><linearGradient id="cg"><stop offset="0" class="cg0"/><stop offset="1" class="cg1"/></linearGradient></defs>
           <circle class="tr" cx="36" cy="36" r="31"/><circle class="fg" cx="36" cy="36" r="31" stroke-dasharray="194.8" stroke-dashoffset="194.8"/></svg>
         <div class="pct">–</div>
       </div>
@@ -305,6 +319,7 @@ body.ambient #ambient { opacity: 1; }
     <div class="sep"></div>
     <button class="dk" id="bp"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="6"/><path d="M7 10v4M5 12h4"/><circle cx="16" cy="11" r=".8"/><circle cx="18" cy="13" r=".8"/></svg><div class="tip">Steam Big Picture</div></button>
     <button class="dk" id="desk"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><div class="tip">Show desktop · Esc</div></button>
+    <div id="padbat" hidden></div>
     <button class="dk" id="qmBtn"><svg viewBox="0 0 24 24"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg><div class="tip">Volume, sound + power · Menu button</div></button>
   </div>
 </main>
@@ -345,7 +360,7 @@ const sfx = (() => {
   try { on = localStorage.getItem('desk-sfx') !== 'off'; } catch (e) {}
   const ac = () => { if (!ctx) ctx = new AudioContext(); if (ctx.state === 'suspended') ctx.resume(); return ctx; };
   function tone(f, d, { type = 'sine', vol = .04, to = null, delay = 0 } = {}) {
-    if (!on || !shown) return;
+    if (!(on || mode === 'pad') || !shown) return;  // with a controller, sounds are always on
     try {
       const c = ac(), t = c.currentTime + delay, o = c.createOscillator(), g = c.createGain(), lp = c.createBiquadFilter();
       o.type = type; o.frequency.setValueAtTime(f, t); if (to) o.frequency.exponentialRampToValueAtTime(to, t + d);
@@ -402,6 +417,7 @@ function focusCat(instant) {
   const apps = $$('.app');
   if (ai !== lastAi) { if (!instant) sfx.move(); lastAi = ai; }
   apps.forEach((el, i) => el.classList.toggle('focus', i === ai));
+  heroArt(cats[ci].apps[ai] && cats[ci].apps[ai].hero);
   const slot = 168 + 56, tr = $('.track');
   if (instant) tr.style.transition = 'none';
   tr.style.transform = `translateX(${-(ai * slot + 84)}px)`;
@@ -415,7 +431,7 @@ function openCat() {
 }
 function closeCat() {
   if (busy) return; busy = true; sfx.back();
-  $('#cat').classList.remove('in');
+  $('#cat').classList.remove('in'); heroArt(null);
   setTimeout(() => { view = 'home'; $$('.tile').forEach(t => t.classList.remove('zoom')); $('#home').classList.remove('out'); focusHome(); busy = false; }, 220);
 }
 function switchCat(d) {
@@ -424,6 +440,12 @@ function switchCat(d) {
   setTimeout(() => { ai = 0; renderCat(); requestAnimationFrame(() => $('#cat').classList.add('in')); }, 180);
 }
 const buzz = (s, ms) => mode === 'pad' && api() && api().rumble(s, ms);
+let heroUrl = null, heroI = 0;
+function heroArt(url) {
+  if ((url || null) === heroUrl) return; heroUrl = url || null;
+  const l = $$('#hero i'); l[heroI].classList.remove('on'); if (!url) return;
+  heroI ^= 1; l[heroI].style.backgroundImage = `url("${url}")`; l[heroI].classList.add('on');
+}
 function launch() {
   const el = $$('.app')[ai], a = cats[ci].apps[ai]; if (!el || !api()) return;
   if ('url' in a && !a.url) return openLinks(cats[ci].name, a.name);  // link without an address yet: go fill it in
@@ -767,7 +789,7 @@ $('#q').addEventListener('input', () => { S.sel = 0; filter(); drawSearch(); });
 buildOsk();
 
 /* ---------- quick menu: volume, output device, UI sounds, power ---------- */
-const Q = { on: false, sel: 0, items: [], audio: null, armed: null, armT: 0 };
+const Q = { on: false, sel: 0, items: [], audio: null, armed: null, armT: 0, look: { accent: 'blue', background: 'ribbons' } };
 const ICON = {
   vol: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/></svg>',
   mute: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6"/></svg>',
@@ -788,7 +810,7 @@ async function openQM() {
 function closeQM() { if (!Q.on) return; Q.on = false; Q.armed = null; $('#qm').classList.remove('on'); sfx.back(); }
 function drawQM() {
   const a = Q.audio, v = a ? Math.round(a.volume * 100) : 0;
-  Q.items = [...(Q.update ? [{ k: 'update' }] : []), { k: 'vol' }, ...(a ? a.devices.map(d => ({ k: 'dev', d })) : []), { k: 'sfx' }, { k: 'claude' }, { k: 'organize' }, { k: 'links' },
+  Q.items = [...(Q.update ? [{ k: 'update' }] : []), { k: 'vol' }, ...(a ? a.devices.map(d => ({ k: 'dev', d })) : []), { k: 'sfx' }, { k: 'claude' }, { k: 'accent' }, { k: 'background' }, { k: 'organize' }, { k: 'links' },
              { k: 'sleep', label: 'Sleep' }, { k: 'restart', label: 'Restart' }, { k: 'shutdown', label: 'Shut down' }];
   Q.sel = Math.min(Q.sel, Q.items.length - 1);
   const row = (it, i, inner) => `<div class="qi${i === Q.sel ? ' sel' : ''}${it.k === 'dev' && it.d.id === a.device ? ' cur' : ''}${Q.armed === it.k ? ' arm' : ''}" data-i="${i}">${inner}</div>`;
@@ -798,8 +820,10 @@ function drawQM() {
     if (it.k === 'vol') h += '<div class="h">Sound</div>';
     if (it.k === 'vol') h += row(it, i, `<span data-act="mute">${a && a.muted ? ICON.mute : ICON.vol}</span><div class="vb"><i style="width:${v}%"></i><b style="left:${v}%"></b></div><span class="val">${a ? (a.muted ? 'Muted' : v + '%') : '–'}</span>`);
     if (it.k === 'dev') { if (Q.items[i - 1].k === 'vol') h += '<div class="h">Output</div>'; h += row(it, i, `<span class="dot"></span><span class="nm">${esc(it.d.name.replace(/^Speakers \((.*)\)$/, '$1'))}</span>`); }
-    if (it.k === 'sfx') h += '<hr>' + row(it, i, `${ICON.sfx}<span class="nm">UI sounds</span><span class="sw${sfx.on ? ' on' : ''}"></span>`);
+    if (it.k === 'sfx') h += '<hr>' + row(it, i, `${ICON.sfx}<span class="nm">Sounds with mouse + keys</span><span class="sw${sfx.on ? ' on' : ''}"></span>`);
     if (it.k === 'claude') h += row(it, i, `${ICON.claude}<span class="nm">Claude usage</span><span class="sw${$('#claude').hidden ? '' : ' on'}"></span>`);
+    if (it.k === 'accent') h += '<div class="h">Look</div>' + row(it, i, `<span class="nm">Accent</span><span class="sws">${Object.entries(LOOKS).map(([k, c]) => `<i data-accent="${k}" class="${k === Q.look.accent ? 'cur' : ''}" style="background:${c[0]}"></i>`).join('')}</span>`);
+    if (it.k === 'background') h += row(it, i, `<span class="nm">Background</span><span class="opt">${BACKGROUNDS[Q.look.background] || BACKGROUNDS.ribbons}</span>`) + '<hr>';
     if (it.k === 'organize') h += row(it, i, `${ICON.organize}<span class="nm">Organize desktop</span>`);
     if (it.k === 'links') h += row(it, i, `${ICON.links}<span class="nm">Link folders</span>`);
     if (it.k === 'sleep') h += '<hr>';
@@ -814,9 +838,14 @@ function drawQM() {
         if (e.target.closest('[data-act=mute]')) return qmAct('mute');
         const r = el.querySelector('.vb').getBoundingClientRect(); return setVol((e.clientX - r.left) / r.width);
       }
+      if (e.target.dataset.accent) return setLook('accent', e.target.dataset.accent);
       qmAct('ok');
     };
   });
+}
+async function setLook(k, v) {
+  Q.look[k] = v; applyLook(Q.look.accent, Q.look.background); sfx.move(); drawQM();
+  api() && await api().set_look(k, v);
 }
 async function setVol(f) {
   f = Math.max(0, Math.min(1, f));
@@ -826,6 +855,11 @@ async function setVol(f) {
 async function qmAct(cmd) {
   const it = Q.items[Q.sel]; if (!it || !api()) return;
   if (cmd === 'mute' || (cmd === 'ok' && it.k === 'vol')) { await api().toggle_mute(); Q.audio = await api().audio(); return drawQM(); }
+  if (it.k === 'accent' || it.k === 'background') {  // left/right or A cycles through the choices
+    if (cmd !== 'ok' && cmd !== 'left' && cmd !== 'right') return;
+    const keys = Object.keys(it.k === 'accent' ? LOOKS : BACKGROUNDS), cur = keys.indexOf(Q.look[it.k]);
+    return setLook(it.k, keys[(cur + (cmd === 'left' ? -1 : 1) + keys.length) % keys.length]);
+  }
   if (it.k === 'vol' && (cmd === 'left' || cmd === 'right')) return setVol((Q.audio ? Q.audio.volume : 0) + (cmd === 'right' ? .05 : -.05));
   if (cmd !== 'ok') return;
   if (it.k === 'dev') { await api().set_device(it.d.id); Q.audio = await api().audio(); sfx.move(); return drawQM(); }
@@ -1020,9 +1054,17 @@ const fmtRate = b => b > 1048576 ? [(b / 1048576).toFixed(1), 'MB/s'] : [(b / 10
 const stat = (k, v, unit, frac, hot) => `<div class="s${hot ? ' hot' : ''}"><div class="k">${k}</div><div class="v">${v}<small>${unit}</small></div>
     <div class="b"><i style="width:${Math.min(100, Math.max(0, frac * 100)).toFixed(1)}%"></i></div></div>`;
 let media = null;
+function padBattery(pads) {  // first pad that reports a battery; wired pads just say so
+  const p = pads[0], el = $('#padbat'); el.hidden = !p; if (!p) return;
+  const icon = '<svg viewBox="0 0 24 24"><path d="M7 8h10a5 5 0 014.8 6.3l-.8 3a2.5 2.5 0 01-4.3 1L15 16H9l-1.7 2.3a2.5 2.5 0 01-4.3-1l-.8-3A5 5 0 017 8z"/></svg>';
+  el.classList.toggle('low', !p.wired && p.level <= 1);
+  el.title = p.wired ? 'Controller: wired' : `Controller battery: ${['empty', 'low', 'medium', 'full'][p.level] || '?'}`;
+  el.innerHTML = icon + (p.wired ? 'Wired' : `<span class="lv">${[0, 1, 2].map(i => `<b class="${i < p.level ? 'on' : ''}"></b>`).join('')}</span>`);
+}
 async function poll() {
   if (!api()) return;
-  const { media: m } = await api().poll();
+  const { media: m, pads } = await api().poll();
+  padBattery(pads || []);
   media = m;  // system stats live on the left-monitor dashboard now
   $('#np').classList.toggle('idle', !m || !m.title);
   $('#np .title').textContent = m && m.title || 'Nothing playing';
@@ -1075,6 +1117,7 @@ addEventListener('pywebviewready', async () => {
   await reloadApps();
   const cfg = await api().config();
   idleMs = (cfg.idleMinutes || 3) * 60000;
+  Q.look = { accent: cfg.accent, background: cfg.background }; applyLook(cfg.accent, cfg.background);
   if (!cfg.visible) { shown = false; bg.pause(true); }  // started hidden at login
   padStyle = cfg.pad === 'playstation' ? 'playstation' : 'xbox';
   const combo = padStyle === 'playstation' ? 'Share + Options' : 'View + Menu';

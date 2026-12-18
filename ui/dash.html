@@ -91,7 +91,7 @@ main { position: relative; z-index: 2; height: 100%; padding: 52px 56px; display
 
   <div id="claude" class="card">
     <div class="ring">
-      <svg viewBox="0 0 112 112"><defs><linearGradient id="cg"><stop offset="0" stop-color="#9d7cd8"/><stop offset="1" stop-color="#7aa2f7"/></linearGradient></defs>
+      <svg viewBox="0 0 112 112"><defs><linearGradient id="cg"><stop offset="0" class="cg0"/><stop offset="1" class="cg1"/></linearGradient></defs>
         <circle class="tr" cx="56" cy="56" r="48"/><circle class="fg" cx="56" cy="56" r="48" stroke-dasharray="301.6" stroke-dashoffset="301.6"/></svg>
       <div class="pct">–</div>
     </div>
@@ -229,13 +229,14 @@ async function claude() {
 }
 
 let shown = true;
-window.onShown = () => { shown = true; bg.pause(false); poll(); claude(); };
+window.onShown = () => { shown = true; bg.pause(false); poll(); claude(); api() && api().config().then(c => applyLook(c.accent, c.background)); };
 window.onHidden = () => { shown = false; bg.pause(true); };
 addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('blur', () => api() && api().blurred());
 addEventListener('focus', () => api() && api().focused());
 addEventListener('pywebviewready', async () => {
-  if (!(await api().config()).visible) { shown = false; bg.pause(true); }  // started hidden at login
+  const cfg = await api().config(); applyLook(cfg.accent, cfg.background);
+  if (!cfg.visible) { shown = false; bg.pause(true); }  // started hidden at login
   poll(); claude();
   setInterval(() => shown && poll(), 1500); setInterval(() => shown && claude(), 30000);
 });

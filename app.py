@@ -545,6 +545,16 @@ def xinput_pads():
     return pads
 
 
+def pad_batteries():
+    """Connected pads' batteries: {slot, wired, level 0-3}. Pads that don't report (type unknown) are left out."""
+    out = []
+    for slot in range(4) if _xinput else ():
+        info = (ctypes.c_ubyte * 2)()  # XINPUT_BATTERY_INFORMATION: BatteryType, BatteryLevel
+        if _xinput.XInputGetBatteryInformation(slot, 0, info) or info[0] in (0, 0xFF): continue  # 0 = disconnected
+        out.append({"slot": slot, "wired": info[0] == 1, "level": info[1]})
+    return out
+
+
 class Pad:
     """Buttons pressed since the UI last asked. pad_thread samples at 250 Hz while MongoFE is shown, so a quick tap
     that starts and ends between two UI reads (each a JS->Python round trip) still counts."""
@@ -605,13 +615,15 @@ class Library:
                 appid, name = get("appid"), get("name")
                 if not appid or not name or appid == "228980" or not int(get("StateFlags") or 0) & 4: continue  # 228980 = redistributables
                 g = {"name": name, "uri": f"steam://rungameid/{appid}", "icon": None}
-                rel = f"icons/library/steam-{appid}.jpg"
-                if not (UI / rel).exists():
-                    cache = steam / "appcache" / "librarycache"
-                    found = next((p for n in ("library_600x900.jpg", "library_capsule.jpg", "header.jpg")
-                                  for p in [*(cache / appid).rglob(n), cache / f"{appid}_{n}"] if p.exists()), None)
-                    if found: (UI / rel).parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(found, UI / rel)
-                if (UI / rel).exists(): g["icon"], g["art"] = rel, True
+                def art(rel, names):  # copy Steam's locally cached art into ui/icons once; None if Steam has none
+                    if not (UI / rel).exists():
+                        cache = steam / "appcache" / "librarycache"
+                        found = next((p for n in names for p in [*(cache / appid).rglob(n), cache / f"{appid}_{n}"] if p.exists()), None)
+                        if found: (UI / rel).parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(found, UI / rel)
+                    return rel if (UI / rel).exists() else None
+                if cover := art(f"icons/library/steam-{appid}.jpg", ("library_600x900.jpg", "library_capsule.jpg", "header.jpg")):
+                    g["icon"], g["art"] = cover, True
+                if hero := art(f"icons/library/steam-{appid}-hero.jpg", ("library_hero.jpg",)): g["hero"] = hero
                 games.append(g)
         return games
 
@@ -663,6 +675,8 @@ class Api:
                              "icon": "sheets.svg" if "docs.google.com/spreadsheets" in l.get("url", "") else "link.svg"} for l in g["links"]]}
                   for g in link_groups()]
         desk = {a["name"]: a for cat in c for a in cat["apps"]}
+        for g in Library.games():  # a desktop Steam shortcut with the game's name gets its backdrop too
+            if g.get("hero") and g["name"] in desk: desk[g["name"]]["hero"] = g["hero"]
         lib = [g for g in Library.games() if g["name"] not in desk]
         # New: desktop items that showed up in the last 7 days and haven't been launched. The first scan only records what's there.
         seen, now = State.data.setdefault("seen", {}), time.time()
@@ -777,7 +791,14 @@ class Api:
         threading.Thread(target=go, daemon=True).start()
 
     def poll(self):
-        return {"stats": self._stats.data, "media": self._media.data}
+        return {"stats": self._stats.data, "media": self._media.data, "pads": pad_batteries()}
+
+    def set_look(self, key, value):
+        """Quick menu > Look: accent colour or background style, saved in config.json."""
+        if key not in ("accent", "background"): return
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))  # re-read so other settings stay as on disk
+        cfg[key] = CFG[key] = str(value)[:20]
+        (ROOT / "config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     def claude(self):
         return claude_usage() if CFG.get("claudeWidget", True) else None  # off: widgets hide, logs aren't read
@@ -827,7 +848,8 @@ class Api:
         threading.Timer(0.5, lambda: subprocess.Popen(cmd, creationflags=NO_WINDOW)).start()
 
     def config(self):
-        return {"hotkey": CFG["hotkey"], "visible": Window.visible, "idleMinutes": CFG.get("idleMinutes", 3), "pad": pad_style()}
+        return {"hotkey": CFG["hotkey"], "visible": Window.visible, "idleMinutes": CFG.get("idleMinutes", 3), "pad": pad_style(),
+                "accent": CFG.get("accent", "blue"), "background": CFG.get("background", "ribbons")}
 
 
 def pad_style():

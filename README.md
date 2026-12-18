@@ -8,6 +8,10 @@ Full-screen desktop launcher for Windows (pywebview): PS5-style ambient UI on th
 - Categories follow the desktop icon columns (named in `config.json` → `layout.columns`)
 - **Recent** (last 6 launched) and **New** (desktop items added in the last week, until launched) come first on Home
 - **Library**: installed Steam and Epic games show up even without a desktop shortcut (Steam cover art, read locally)
+- Focusing a Steam game fades its hero art in behind everything
+- Couch mode: once a controller is used, tiles get bigger and the widgets step back; the mouse brings the compact layout back
+- Quick menu → Look: accent colour (6 presets) and background (light ribbons, soft glow, stars, plain), also on the dashboard
+- The dock shows the controller's battery level (pads that report it)
 - Checks GitHub for a newer release twice a day and offers it in the quick menu (nothing installs on its own)
 - Icons are generated on first run (needs Windows PowerShell 5.1)
 
@@ -44,7 +48,7 @@ Edit `config.json` (created from `config.default.json` on first run; it is per-P
 - `linkGroups`: the link folders (edited from the launcher).
 - `"claudeWidget": false` hides the Claude Code usage widget on Home and the dashboard (also a switch in the quick menu).
 - `"dashboard": false` turns off the second-screen dashboard (it never shows with only one monitor).
-- Controller: any XInput pad works, even when MongoFE doesn't have focus; hold **View + Menu** to open or close MongoFE from anywhere (B never closes it). **D-pad down** reaches the dock (search, open windows, Big Picture, desktop, quick menu); Up or B goes back. Hold a direction to scroll; after a second it speeds up. The pad gives a short buzz on launch and at the end of a row. Organize desktop and Link folders work on the controller too: D-pad moves, **A** selects (on an app: pick it up, move it with the D-pad, **A** to drop; on a text field: on-screen keyboard), **X** removes an app, **Menu** saves, **B** backs out. Button hints show Xbox glyphs; `"padGlyphs": "playstation"` switches them to PlayStation shapes.
+- Controller: any XInput pad works, even when MongoFE doesn't have focus; hold **View + Menu** to open or close MongoFE from anywhere (B never closes it). **D-pad down** reaches the dock (search, open windows, Big Picture, desktop, quick menu); Up or B goes back. Hold a direction to scroll; after a second it speeds up. The pad gives a short buzz on launch and at the end of a row. With a controller, UI sounds are always on; the quick menu switch covers mouse and keyboard. Organize desktop and Link folders work on the controller too: D-pad moves, **A** selects (on an app: pick it up, move it with the D-pad, **A** to drop; on a text field: on-screen keyboard), **X** removes an app, **Menu** saves, **B** backs out. Button hints show Xbox glyphs; `"padGlyphs": "playstation"` switches them to PlayStation shapes.
 - `desktop`: leave empty to auto-detect.
 
 Then arrange the desktop to match:
