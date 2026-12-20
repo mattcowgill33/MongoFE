@@ -810,7 +810,7 @@ async function openQM() {
 function closeQM() { if (!Q.on) return; Q.on = false; Q.armed = null; $('#qm').classList.remove('on'); sfx.back(); }
 function drawQM() {
   const a = Q.audio, v = a ? Math.round(a.volume * 100) : 0;
-  Q.items = [...(Q.update ? [{ k: 'update' }] : []), { k: 'vol' }, ...(a ? a.devices.map(d => ({ k: 'dev', d })) : []), { k: 'sfx' }, { k: 'claude' }, { k: 'accent' }, { k: 'background' }, { k: 'organize' }, { k: 'links' },
+  Q.items = [...(Q.update ? [{ k: 'update' }] : []), { k: 'vol' }, ...(a ? a.devices.map(d => ({ k: 'dev', d })) : []), { k: 'sfx' }, { k: 'claude' }, { k: 'accent' }, { k: 'background' }, { k: 'organize' }, { k: 'links' }, { k: 'reload' },
              { k: 'sleep', label: 'Sleep' }, { k: 'restart', label: 'Restart' }, { k: 'shutdown', label: 'Shut down' }];
   Q.sel = Math.min(Q.sel, Q.items.length - 1);
   const row = (it, i, inner) => `<div class="qi${i === Q.sel ? ' sel' : ''}${it.k === 'dev' && it.d.id === a.device ? ' cur' : ''}${Q.armed === it.k ? ' arm' : ''}" data-i="${i}">${inner}</div>`;
@@ -826,6 +826,7 @@ function drawQM() {
     if (it.k === 'background') h += row(it, i, `<span class="nm">Background</span><span class="opt">${BACKGROUNDS[Q.look.background] || BACKGROUNDS.ribbons}</span>`) + '<hr>';
     if (it.k === 'organize') h += row(it, i, `${ICON.organize}<span class="nm">Organize desktop</span>`);
     if (it.k === 'links') h += row(it, i, `${ICON.links}<span class="nm">Link folders</span>`);
+    if (it.k === 'reload') h += row(it, i, `${ICON.restart}<span class="nm">Restart MongoFE</span>`);
     if (it.k === 'sleep') h += '<hr>';
     if (it.label) h += row(it, i, `${ICON[it.k]}<span class="nm">${Q.armed === it.k ? `Press again to ${it.label.toLowerCase()}` : it.label}</span>`);
   });
@@ -867,6 +868,7 @@ async function qmAct(cmd) {
   if (it.k === 'claude') { await api().set_claude_widget($('#claude').hidden); await claude(); sfx.move(); return drawQM(); }
   if (it.k === 'update') { closeQM(); return api().open_url(Q.update.url); }
   if (it.k === 'links') return openLinks();
+  if (it.k === 'reload') { closeQM(); return api().restart(); }
   if (it.k === 'organize') return openOrganize();
   // power: first press arms it, a second press within 5 s does it
   if (Q.armed === it.k && Date.now() - Q.armT < 5000) { Q.armed = null; closeQM(); return api().power(it.k); }

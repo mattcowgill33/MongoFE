@@ -61,9 +61,9 @@ foreach ($k in $new.Keys) { $lnk = Join-Path $D "$k.lnk"; if ($k -in $wanted -an
 Start-Sleep 2
 $paths=@(); $cs=@(); $rs=@()
 for ($c = 0; $c -lt $cols.Count; $c++) { for ($r = 0; $r -lt $cols[$c].Count; $r++) {
-  $p = Get-ChildItem $D, "$env:PUBLIC\Desktop" -File | ? { $_.BaseName -eq $cols[$c][$r] -and $_.Extension -in '.lnk','.url','.exe' } | Select -First 1
+  $p = Get-ChildItem $D, "$env:PUBLIC\Desktop" | ? { ($_.PSIsContainer -or $_.Extension -in '.lnk','.url','.exe') -and ($(if ($_.PSIsContainer) { $_.Name } else { $_.BaseName })) -eq $cols[$c][$r] } | Select -First 1
   if ($p) { $paths += $p.FullName; $cs += $c; $rs += $r } else { "missing on desktop: $($cols[$c][$r])" } } }
 Add-Type -AssemblyName System.Windows.Forms
 $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
 [Desk]::Place([string[]]$paths, [int[]]$cs, [int[]]$rs, (-$vs.Left + 20), (-$vs.Top + 10))
-"unplaced desktop items: " + ((Get-ChildItem $D, "$env:PUBLIC\Desktop" -File | ? { $_.Extension -in '.lnk','.url','.exe' -and $_.FullName -notin $paths }).Name -join ', ')
+"unplaced desktop items: " + ((Get-ChildItem $D, "$env:PUBLIC\Desktop" | ? { ($_.PSIsContainer -or $_.Extension -in '.lnk','.url','.exe') -and $_.FullName -notin $paths }).Name -join ', ')

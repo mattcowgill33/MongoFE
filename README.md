@@ -5,8 +5,8 @@ Full-screen desktop launcher for Windows (pywebview): PS5-style ambient UI on th
 ![MongoFE home screen](docs/screenshot.png)
 
 - Open: Win+Alt+Space, the MongoFE shortcut, or the top-left hot corner while the desktop is focused
-- Categories follow the desktop icon columns (named in `config.json` → `layout.columns`)
-- **Recent** (last 6 launched) and **New** (desktop items added in the last week, until launched) come first on Home
+- Categories follow the desktop icon columns: shortcuts, programs and folders (named in `config.json` → `layout.columns`)
+- **Recent** (last 6 launched) comes first on Home
 - **Library**: installed Steam and Epic games show up even without a desktop shortcut (Steam cover art, read locally)
 - Focusing a Steam game fades its hero art in behind everything
 - Couch mode: once a controller is used, tiles get bigger and the widgets step back; the mouse brings the compact layout back

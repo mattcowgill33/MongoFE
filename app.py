@@ -134,7 +134,7 @@ class DesktopApps:
         cats = []  # desktop scan failed: use the configured layout, merging same-named neighbours
         for c in CFG.get("layout", {}).get("columns", []):
             apps = [{"name": n, "icon": f"icons/{n}.png"} for n in c["apps"] if n != CFG["title"] and any(
-                    (d / f"{n}{ext}").exists() for d in (DESKTOP, PUBLIC_DESKTOP) for ext in (".lnk", ".url", ".exe"))]
+                    (d / f"{n}{ext}").exists() for d in (DESKTOP, PUBLIC_DESKTOP) for ext in (".lnk", ".url", ".exe", ""))]  # "" = a folder
             if cats and cats[-1]["name"] == c["name"]: cats[-1]["apps"] += apps
             else: cats.append({"name": c["name"], "apps": apps})
         return cats
@@ -573,7 +573,7 @@ class Pad:
 
 
 class State:
-    """Per-PC state.json: "recent" (last launched names) and "seen" (when each desktop item first showed up)."""
+    """Per-PC state.json: "recent" (last launched names)."""
     path = ROOT / "state.json"
     lock = threading.Lock()
     try: data = json.loads(path.read_text(encoding="utf-8"))
@@ -678,16 +678,10 @@ class Api:
         for g in Library.games():  # a desktop Steam shortcut with the game's name gets its backdrop too
             if g.get("hero") and g["name"] in desk: desk[g["name"]]["hero"] = g["hero"]
         lib = [g for g in Library.games() if g["name"] not in desk]
-        # New: desktop items that showed up in the last 7 days and haven't been launched. The first scan only records what's there.
-        seen, now = State.data.setdefault("seen", {}), time.time()
-        first, added = not seen, [n for n in desk if n not in seen]
-        for n in added: seen[n] = 0 if first else now
-        if added: State.save()
-        new = [desk[n] for n in desk if seen.get(n) and now - seen[n] < 7 * 86400]
         pool = {**{g["name"]: g for g in lib}, **desk}
         recent = [pool[n] for n in State.data.get("recent", []) if n in pool]
-        virtual = [{"name": "Recent", "apps": recent, "virtual": True}, {"name": "New", "apps": new, "virtual": True}]
-        # link folders and Recent/New come first; empty ones are hidden by the UI
+        virtual = [{"name": "Recent", "apps": recent, "virtual": True}]
+        # Recent and link folders come first; empty ones are hidden by the UI
         return virtual + groups + c + [{"name": "Library", "apps": lib, "virtual": True}]
 
     def version(self):
@@ -703,7 +697,7 @@ class Api:
     def save_layout(self, cats, add=None, remove=None):
         """Organize screen: save categories to config "layout" and move the real desktop icons to match.
         add = {name: Start-menu app id} for new desktop shortcuts; remove = names whose shortcut goes to the Recycle Bin."""
-        failed = [n for n in (remove or []) if not str(DesktopApps.files.get(n, "")).lower().endswith((".lnk", ".url"))  # never bin a real program (.exe on the desktop)
+        failed = [n for n in (remove or []) if not str(DesktopApps.files.get(n, "")).lower().endswith((".lnk", ".url"))  # never bin a real program or a folder, only shortcuts
                   or not recycle(DesktopApps.files.get(n))]
         clean, seen = [], set()
         for c in cats or []:
@@ -760,12 +754,11 @@ class Api:
     def launch(self, name):
         p = DesktopApps.files.get(name) or Library.uris.get(name)
         if not p:
-            p = next((str(q) for q in (DESKTOP / f"{name}{e}" for e in (".lnk", ".url", ".exe")) if q.exists()), None)
+            p = next((str(q) for q in (DESKTOP / f"{name}{e}" for e in (".lnk", ".url", ".exe", "")) if q.exists()), None)  # "" = a folder
         if not p: return False
         os.startfile(p); self._after_launch()
         recent = [name] + [n for n in State.data.get("recent", []) if n != name]
         State.data["recent"] = recent[:6]
-        if State.data.get("seen", {}).get(name): State.data["seen"][name] = 0  # launched: no longer New
         State.save(); return True
 
     def launch_id(self, app_id):
@@ -810,6 +803,12 @@ class Api:
 
     def media_cmd(self, cmd):
         self._media.command(cmd)
+
+    def restart(self):
+        """Quick menu > Restart MongoFE. The new copy waits for this one to exit (it holds the single-instance lock)."""
+        me = subprocess.list2cmdline([sys.executable] + ([] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve())]))
+        subprocess.Popen(f'cmd.exe /c ping -n 3 127.0.0.1 >nul & start "" {me}', creationflags=NO_WINDOW)  # ping = a ~2 s wait that needs no console
+        threading.Timer(0.3, lambda: os._exit(0)).start()
 
     def hide(self):
         Window.hide()
