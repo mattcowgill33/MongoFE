@@ -9,6 +9,9 @@ from pathlib import Path
 import psutil
 import webview
 
+import winwatch
+from comeback import Away, Ended, Known, Rules, Tracker, is_launcher, pad_moved, played_text
+
 import warnings; warnings.filterwarnings("ignore")  # pycaw warns about unreadable properties on ghost devices
 # let the page play UI sounds without needing a click first
 os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--autoplay-policy=no-user-gesture-required"
@@ -85,7 +88,7 @@ class Icons:
 class DesktopApps:
     """Reads where each desktop shortcut sits (desktop-scan.ps1). Each icon column on the desktop is a
     category, top to bottom; names come from config "columns" (same name twice = merged)."""
-    files = {}
+    files, targets = {}, {}  # name -> its path; name -> what a shortcut points at
     spacing = [76, 113]  # desktop icon grid, updated by each scan
     _cache, _at = None, 0.0
     _lock = threading.Lock()
@@ -127,6 +130,7 @@ class DesktopApps:
             if cats and cats[-1]["name"] == name: cats[-1]["apps"] += apps
             else: cats.append({"name": name, "apps": apps})
         cls.files = {it["name"]: it["file"] for it in items}
+        cls.targets = {it["name"]: it["target"] for it in items if it.get("target")}
         return cats
 
     @classmethod
@@ -224,7 +228,7 @@ class Stats:
 
     def _loop(self):
         while True:
-            if not Window.visible:
+            if not Window.on_screen():
                 time.sleep(1); continue
             net = psutil.net_io_counters(); now = time.time(); dt = max(now - self._t, 0.1)
             down = (net.bytes_recv - self._net.bytes_recv) / dt; up = (net.bytes_sent - self._net.bytes_sent) / dt
@@ -291,7 +295,7 @@ class Media:
     async def _poll(self):
         while True:
             try:
-                if Window.visible:
+                if Window.on_screen():
                     s = await self._session()
                     if s is None:
                         self.data = None
@@ -403,12 +407,16 @@ class Audio:
 
 # ---------- window + hotkey ----------
 HWND_TOPMOST, HWND_NOTOPMOST, SWP_NOSIZE, SWP_NOMOVE, SWP_SHOWWINDOW = -1, -2, 0x1, 0x2, 0x40
+HWND_BOTTOM, SWP_NOACTIVATE, WS_EX_NOACTIVATE = 1, 0x10, 0x08000000
 
 
 class Window:
     """The launcher (primary monitor) plus the optional dashboard (second monitor); they show/hide together."""
     w = None; dw = None
     visible = not HIDDEN
+    away = False  # the clock is showing by itself, without focus; visible stays False
+    behind = False  # MongoFE was open under other windows when the clock appeared: it goes back there
+    lock = threading.RLock()  # show, hide and the away clock come from different threads
     rect = (0, 0, 0, 0); drect = None; dual = True
     DASH_TITLE = "MongoFE Dashboard"
 
@@ -431,6 +439,7 @@ class Window:
 
     @classmethod
     def place_dash(cls):
+        if cls.away: return
         d = cls.hwnd(cls.DASH_TITLE)
         if d and cls.drect: user32.SetWindowPos(d, HWND_TOPMOST if cls.visible else HWND_NOTOPMOST, *cls.drect, SWP_SHOWWINDOW if cls.visible else 0x10)
 
@@ -452,24 +461,81 @@ class Window:
         return pid.value == os.getpid()
 
     @classmethod
+    def in_front(cls): return cls.visible and cls.ours_in_front()  # visible stays True when another window covers it
+
+    @classmethod
+    def on_screen(cls): return cls.visible or cls.away
+
+    @classmethod
     def unpin(cls):
         for t in (CFG["title"], cls.DASH_TITLE):
             h = cls.hwnd(t)
             if h: user32.SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE)
 
     @classmethod
-    def show(cls):
-        cls.visible = True
-        cls.refresh_rects()
-        if cls.dw and cls.dual: cls.dw.show(); cls.dw.evaluate_js("window.onShown && onShown()")
-        cls.w.show(); cls.cover()
-        cls.w.evaluate_js("window.onShown && onShown()")
+    def show(cls, returned=None):
+        """returned = the game that was just quit (see onReturn in index.html)."""
+        with cls.lock:
+            if cls.away: cls.away = cls.behind = False; cls._activatable(True)
+            cls.visible = True
+            cls.refresh_rects()
+            if cls.dw and cls.dual: cls.dw.show(); cls.dw.evaluate_js("window.onShown && onShown()")
+            cls.w.show(); cls.cover()
+            cls.w.evaluate_js("window.onShown && onShown()")
+            if returned: cls.w.evaluate_js(f"window.onReturn && void onReturn({json.dumps(returned)})")
+
+    @classmethod
+    def _activatable(cls, on):
+        for t in (CFG["title"], cls.DASH_TITLE):
+            h = cls.hwnd(t)
+            if h:
+                style = user32.GetWindowLongW(h, GWL_EXSTYLE)
+                user32.SetWindowLongW(h, GWL_EXSTYLE, style & ~WS_EX_NOACTIVATE if on else style | WS_EX_NOACTIVATE)
+
+    @staticmethod
+    def _show_quietly(win, title, rect):
+        """Show without taking focus (needs _activatable(False) first). win.show() would activate it, and if only Windows
+        shows it, WebView2 still thinks it is hidden and draws nothing, so the form itself is made visible."""
+        import clr
+        from System import Action
+        h = Window.hwnd(title)
+        if h: user32.SetWindowPos(h, HWND_TOPMOST, *rect, SWP_NOACTIVATE)
+        win.native.Invoke(Action(lambda: setattr(win.native, "Visible", True)))
+        if h: user32.SetWindowPos(h, HWND_TOPMOST, *rect, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+
+    @classmethod
+    def show_away(cls):
+        """The clock, over whatever is open. It never takes focus, so the user's window stays the active one."""
+        with cls.lock:
+            if cls.away or cls.in_front(): return
+            cls.away, cls.behind, cls.visible = True, cls.visible, False
+            cls.refresh_rects()
+            cls.w.evaluate_js("window.onAway && onAway()")  # all dark first, so Home doesn't flash
+            cls._activatable(False)
+            dash = cls.dw and cls.drect and cls.dual and not cls.behind  # already on its screen otherwise
+            if dash: cls._show_quietly(cls.dw, cls.DASH_TITLE, cls.drect)
+            cls._show_quietly(cls.w, CFG["title"], cls.rect)
+            if dash: cls.dw.evaluate_js("window.onShown && onShown(); window.onAway && onAway()")
+            cls.w.evaluate_js("window.onAwayShown && onAwayShown()")
+
+    @classmethod
+    def end_away(cls):
+        with cls.lock:
+            if not cls.away: return  # opened by the hotkey or a controller in the meantime
+            cls.w.evaluate_js("window.onAwayEnd && onAwayEnd()"); time.sleep(0.2)
+            if not cls.behind: return cls.hide()
+            h = cls.hwnd()
+            if h: user32.SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+            cls.away, cls.behind, cls.visible = False, False, True; cls._activatable(True)
+            cls.w.evaluate_js("window.onAwayBack && onAwayBack()")
 
     @classmethod
     def hide(cls):
-        cls.visible = False
-        for win in (cls.w, cls.dw):
-            if win: win.evaluate_js("window.onHidden && onHidden()"); win.hide()
+        with cls.lock:
+            cls.visible = False
+            for win in (cls.w, cls.dw):
+                if win: win.evaluate_js("window.onHidden && onHidden()"); win.hide()
+            if cls.away: cls.away = False; cls._activatable(True)
             # shortcut: WebView2 TrySuspendAsync fails through pywebview ("control is disposed"), so hidden
             # pages stop their own loops instead; ~6% of a core remains after first use, revisit if it matters
 
@@ -560,6 +626,7 @@ class Pad:
     that starts and ends between two UI reads (each a JS->Python round trip) still counts."""
     lock = threading.Lock()
     latch = {}  # slot -> [bool] * 17
+    touched = 0.0  # when a controller was last used (Windows doesn't count that as activity)
 
     @classmethod
     def read(cls):
@@ -573,7 +640,7 @@ class Pad:
 
 
 class State:
-    """Per-PC state.json: "recent" (last launched names)."""
+    """Per-PC state.json: "recent" (last launched or played names) and "games" (what the user said is or isn't a game)."""
     path = ROOT / "state.json"
     lock = threading.Lock()
     try: data = json.loads(path.read_text(encoding="utf-8"))
@@ -583,10 +650,20 @@ class State:
     def save(cls):
         with cls.lock: cls.path.write_text(json.dumps(cls.data), encoding="utf-8")
 
+    @classmethod
+    def games(cls):
+        if not isinstance(cls.data.get("games"), dict): cls.data["games"] = {}
+        return cls.data["games"]
+
+    @classmethod
+    def add_recent(cls, name):
+        cls.data["recent"] = ([name] + [n for n in cls.data.get("recent", []) if n != name])[:6]
+        cls.save()
+
 
 class Library:
     """Installed Steam and Epic games, so games without a desktop shortcut still show (as the "Library" category)."""
-    uris = {}
+    uris, folders = {}, {}  # name -> launch link; name -> install folder
     _cache, _at = [], 0.0
 
     @classmethod
@@ -597,6 +674,7 @@ class Library:
                 try: out += fn()
                 except Exception: pass
             cls._cache, cls._at = sorted(out, key=lambda g: g["name"].lower()), time.time()
+            cls.folders = {g["name"]: g.pop("folder") for g in cls._cache if g.get("folder")}
             cls.uris = {g["name"]: g.pop("uri") for g in cls._cache if "uri" in g} or cls.uris
         return cls._cache
 
@@ -614,7 +692,8 @@ class Library:
                 get = lambda key: (re.search(rf'"{key}"\s+"([^"]*)"', t) or [None, ""])[1]
                 appid, name = get("appid"), get("name")
                 if not appid or not name or appid == "228980" or not int(get("StateFlags") or 0) & 4: continue  # 228980 = redistributables
-                g = {"name": name, "uri": f"steam://rungameid/{appid}", "icon": None}
+                g = {"name": name, "uri": f"steam://rungameid/{appid}", "icon": None,
+                     "folder": str(lib / "steamapps" / "common" / get("installdir")) if get("installdir") else ""}
                 def art(rel, names):  # copy Steam's locally cached art into ui/icons once; None if Steam has none
                     if not (UI / rel).exists():
                         cache = steam / "appcache" / "librarycache"
@@ -634,7 +713,7 @@ class Library:
             j = json.loads(m.read_text(encoding="utf-8", errors="ignore"))
             if "games" not in j.get("AppCategories", []) or j.get("bIsIncompleteInstall") or not Path(j.get("InstallLocation", "")).exists(): continue
             exe = Path(j["InstallLocation"]) / j.get("LaunchExecutable", "")
-            games.append({"name": j["DisplayName"], "icon": Icons.get("exe", str(exe)) if exe.is_file() else None,
+            games.append({"name": j["DisplayName"], "folder": j["InstallLocation"], "icon": Icons.get("exe", str(exe)) if exe.is_file() else None,
                           "uri": f"com.epicgames.launcher://apps/{j['CatalogNamespace']}%3A{j['CatalogItemId']}%3A{j['AppName']}?action=launch&silent=true"})
         return games
 
@@ -757,9 +836,8 @@ class Api:
             p = next((str(q) for q in (DESKTOP / f"{name}{e}" for e in (".lnk", ".url", ".exe", "")) if q.exists()), None)  # "" = a folder
         if not p: return False
         os.startfile(p); self._after_launch()
-        recent = [name] + [n for n in State.data.get("recent", []) if n != name]
-        State.data["recent"] = recent[:6]
-        State.save(); return True
+        if starts_other_programs(p, DesktopApps.targets.get(name, "")): ComeBack.tracker.launched(name, time.time())
+        State.add_recent(name); return True
 
     def launch_id(self, app_id):
         subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app_id], creationflags=NO_WINDOW)
@@ -793,6 +871,22 @@ class Api:
         cfg[key] = CFG[key] = str(value)[:20]
         (ROOT / "config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+    def set_switch(self, key, on):
+        """Quick menu > Return after games / Clock when away."""
+        if key not in ("returnAfterGames", "clockWhenAway"): return
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))  # re-read so other settings stay as on disk
+        cfg[key] = CFG[key] = bool(on)
+        (ROOT / "config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def not_a_game(self, exe):
+        State.games()[str(exe).lower()] = {"answer": "no", "returns": 0}; State.save()
+        Window.hide()
+
+    def forget_games(self):
+        games = State.games()  # changed in place: the game watcher holds the same dict
+        for exe in [e for e, a in games.items() if isinstance(a, dict) and a.get("answer") == "no"]: del games[exe]
+        State.save()
+
     def claude(self):
         return claude_usage() if CFG.get("claudeWidget", True) else None  # off: widgets hide, logs aren't read
 
@@ -817,7 +911,7 @@ class Api:
         # another app took focus: stop being topmost so it can come forward (moving between our two windows is fine)
         def go():
             time.sleep(0.2)
-            if not Window.ours_in_front(): Window.unpin()
+            if not Window.away and not Window.ours_in_front(): Window.unpin()
         threading.Thread(target=go, daemon=True).start()
 
     def focused(self):
@@ -848,7 +942,9 @@ class Api:
 
     def config(self):
         return {"hotkey": CFG["hotkey"], "visible": Window.visible, "idleMinutes": CFG.get("idleMinutes", 3), "pad": pad_style(),
-                "accent": CFG.get("accent", "blue"), "background": CFG.get("background", "ribbons")}
+                "accent": CFG.get("accent", "blue"), "background": CFG.get("background", "ribbons"),
+                "returnAfterGames": CFG.get("returnAfterGames", True), "clockWhenAway": CFG.get("clockWhenAway", True),
+                "ruledOut": sum(isinstance(a, dict) and a.get("answer") == "no" for a in State.games().values())}
 
 
 def pad_style():
@@ -858,9 +954,11 @@ def pad_style():
 
 def pad_thread():
     """Shown: sample the pads at 250 Hz into Pad.latch. Hidden: hold View + Menu for half a second to open MongoFE."""
-    since = 0
+    since, before = 0, []
     while True:
         pads = xinput_pads()
+        if pad_moved(before, pads): Pad.touched = time.time()
+        before = pads
         if Window.visible:
             with Pad.lock:
                 for p in pads:
@@ -873,6 +971,80 @@ def pad_thread():
         if since and time.time() - since > 0.45:
             Window.show(); since = 0; time.sleep(1)
         time.sleep(0.05 if held else 0.15)
+
+
+def starts_other_programs(path, target):
+    """Could opening this start a game under another name? Scripts, links and launchers do; an ordinary program is only itself."""
+    p = target or path
+    return not os.path.isdir(p) and (not p.lower().endswith(".exe") or is_launcher(p))
+
+
+class ComeBack:
+    """Brings MongoFE back when a game is quit, and shows the clock when the user is away. The rules are in comeback.py."""
+    tracker = Tracker(Rules([], State.games()), winwatch.alive, winwatch.has_window, winwatch.root_running)
+
+    def __init__(self):
+        self.away, self.woke, self.began = Away(), 0.0, 0.0
+        self._known_at, self._desktop, self._errors = 0.0, None, set()
+
+    def run(self):
+        while True: time.sleep(self.safe_step())
+
+    def safe_step(self):
+        """One pass; returns how long to wait for the next. A failing pass is logged once per error and skipped."""
+        try: return self.step(time.time())
+        except Exception as e:
+            if repr(e) not in self._errors:
+                self._errors.add(repr(e))
+                with open(ROOT / "comeback.log", "a", encoding="utf-8") as f: f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {e!r}\n")
+            return 1
+
+    def refresh(self, now):
+        """Which games are installed. The desktop is only scanned again when a file on it changed: a scan starts PowerShell."""
+        if now - self._known_at < 60: return
+        self._known_at = now
+        desktop = [d.stat().st_mtime if d.exists() else 0 for d in (DESKTOP, PUBLIC_DESKTOP)]
+        if desktop != self._desktop or DesktopApps._cache is None: DesktopApps.categories(); self._desktop = desktop
+        Library.games()
+        self.tracker.rules = Rules(known_games(DesktopApps._cache or [], DesktopApps.files, DesktopApps.targets, Library.folders), State.games(),
+                                   (str(DESKTOP), str(PUBLIC_DESKTOP), str(Path.home()), str(Path.home() / "Downloads")))
+
+    def step(self, now):
+        if Window.away: return self.wait_for_return(now)
+        self.refresh(now)
+        t, (front, filling), locked = self.tracker, winwatch.front(), winwatch.locked()
+        pressed = winwatch.pressed() if t.in_front or t.closing else False
+        cannot = locked or filling or Window.in_front() or not CFG.get("returnAfterGames", True)
+        ended = t.tick(now, front, filling, pressed, cannot)
+        if ended: self.finished(ended)
+        elif CFG.get("clockWhenAway", True) and not t.closing: self.maybe_clock(now, filling, locked)
+        return 0.05 if Window.away else 0.25 if t.in_front or t.closing else 2
+
+    def finished(self, e):
+        same = lambda p: p.lower() == e.exe.lower()
+        exact = next((n for n, f in DesktopApps.files.items() if same(DesktopApps.targets.get(n) or f)), None)
+        known = self.tracker.rules.match(e.exe)
+        item = known.item if known else exact or e.item
+        if item: State.add_recent(item)
+        else: State.save()
+        if e.come_back:
+            Window.show({"name": item or e.title or Path(e.exe).stem, "item": item, "text": played_text(e.seconds), "exe": e.exe, "ask": e.ask})
+
+    def maybe_clock(self, now, filling, locked):
+        last = max(winwatch.last_input(), Pad.touched, self.woke)
+        if now - last < 60 and not Window.in_front(): return  # in use: skip the other checks
+        blocked = Window.in_front() or locked or filling or winwatch.main_screen_covered() or self.tracker.game_running() or winwatch.video_playing() or winwatch.mic_in_use()
+        if not self.away.tick(now, last, blocked, CFG.get("awayMinutes", 5), winwatch.screen_off_s()): return
+        self.away.begin(winwatch.cursor()); self.began = now
+        winwatch.pressed()  # forget earlier presses
+        Window.show_away()
+
+    def wait_for_return(self, now):
+        who = self.away.woken(winwatch.cursor(), winwatch.pressed(), Pad.touched > self.began)
+        if who:
+            self.woke = now
+            Window.show() if who == "pad" else Window.end_away()
+        return 0.05
 
 
 def show_event_thread():
@@ -891,6 +1063,18 @@ def recycle(path):
     buf = ctypes.create_unicode_buffer(path + "\0")  # double-null terminated list
     op = OP(None, 3, ctypes.cast(buf, ctypes.c_wchar_p), None, 0x40 | 0x10 | 0x04 | 0x400)  # FO_DELETE; ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI
     return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.aborted and not os.path.exists(path)
+
+
+def known_games(cats, files, targets, folders):
+    """What counts as a game right away: installed Steam/Epic games, and what the desktop's Games column points straight at."""
+    out = [Known(folder, name) for name, folder in folders.items()]
+    for name in (a["name"] for c in cats if c["name"] == "Games" for a in c["apps"]):
+        path = files.get(name, "")
+        if not os.path.isdir(path):
+            if path.lower().endswith(".lnk"): path = targets.get(name, "")
+            if not path.lower().endswith(".exe") or is_launcher(path): continue  # scripts and launchers start the game; it is learned
+        out.append(Known(path, name))
+    return out
 
 
 def link_groups():
@@ -912,6 +1096,7 @@ def selftest():
     check("claude usage", claude_usage)
     check("desktop categories", lambda: [(c["name"], len(c["apps"])) for c in Api(stats, media).apps()])
     check("game library", lambda: [g["name"] for g in Library.games()])
+    check("known games", lambda: [k.item for k in known_games(DesktopApps.categories(), DesktopApps.files, DesktopApps.targets, Library.folders)])
     check("start apps (search)", lambda: (StartApps.load(), len(StartApps.apps))[1])
     check("open windows", lambda: len(open_windows()))
     (ROOT / "selftest.txt").write_text("\n".join(out) + "\n", encoding="utf-8")
@@ -942,6 +1127,7 @@ def main():
     threading.Thread(target=hotkey_thread, daemon=True).start()
     threading.Thread(target=hot_corner_thread, daemon=True).start()
     threading.Thread(target=show_event_thread, daemon=True).start()
+    threading.Thread(target=ComeBack().run, daemon=True).start()
     if _xinput: threading.Thread(target=pad_thread, daemon=True).start()
     webview.start(http_server=True, private_mode=False, storage_path=str(ROOT / ".webview"))
 

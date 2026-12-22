@@ -229,8 +229,9 @@ async function claude() {
 }
 
 let shown = true;
-window.onShown = () => { shown = true; bg.pause(false); poll(); claude(); api() && api().config().then(c => applyLook(c.accent, c.background)); };
-window.onHidden = () => { shown = false; bg.pause(true); };
+window.onAway = () => { document.body.style.pointerEvents = 'none'; };  // the away clock is up: a first click must press nothing
+window.onShown = () => { document.body.style.pointerEvents = ''; shown = true; bg.pause(false); poll(); claude(); api() && api().config().then(c => applyLook(c.accent, c.background)); };
+window.onHidden = () => { document.body.style.pointerEvents = ''; shown = false; bg.pause(true); };
 addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('blur', () => api() && api().blurred());
 addEventListener('focus', () => api() && api().focused());

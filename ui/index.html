@@ -178,6 +178,7 @@ body.in-pad input.pf { border-color: rgba(240,244,252,.55); }
 
 /* quick menu (volume, output, UI sounds, power) */
 #qm { position: fixed; z-index: 11; left: 50%; bottom: 128px; width: 460px; transform: translateX(-50%) translateY(16px); opacity: 0; pointer-events: none;
+  max-height: calc(100vh - 148px); overflow-y: auto;
   padding: 12px; border-radius: 22px; background: rgba(14,17,26,.9); border: 1px solid var(--line); backdrop-filter: blur(24px); transition: all .25s var(--ease); }
 #qm.on { opacity: 1; transform: translateX(-50%); pointer-events: auto; }
 #qm .h { font-size: 13px; font-weight: 600; color: var(--faint); padding: 14px 14px 6px; }
@@ -273,6 +274,21 @@ body.in-pad input.pf { border-color: rgba(240,244,252,.55); }
 main > * { transition: opacity 1.2s var(--ease); }
 body.ambient main > * { opacity: 0 !important; pointer-events: none; }
 body.ambient #ambient { opacity: 1; }
+/* away: app.py shows the clock over whatever was open. All dark first, so Home never flashes, then .seen fades it in */
+body.away main > *, body.away #hints { opacity: 0 !important; transition: none !important; }
+body.away :is(#qm, #search, #lk, #org, #eosk) { opacity: 0 !important; transition: none !important; }  /* left open when MongoFE was hidden */
+body.away #ambient, body.away #bg, body.away #hero { opacity: 0; transition: none; }
+body.away.seen #ambient, body.away.seen #bg { opacity: 1; transition: opacity 2s var(--ease); }
+body.away.leaving #ambient, body.away.leaving #bg { opacity: 0; transition: opacity .2s linear; }
+/* back from a game: its name and play time under the row */
+#back { position: absolute; left: 0; right: 0; top: calc(100% + 34px); display: flex; flex-direction: column; align-items: center; gap: 6px;
+  opacity: 0; pointer-events: none; transition: opacity .6s var(--ease); }
+#back.on { opacity: 1; pointer-events: auto; }
+#back b { font-size: 24px; font-weight: 400; }
+#back span { font-size: 17px; color: var(--ink-2); }
+#back button { margin-top: 12px; padding: 8px 18px; border-radius: 18px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04);
+  color: var(--ink-2); font: inherit; font-size: 15px; cursor: pointer; }
+#back button:hover { color: var(--ink); background: rgba(255,255,255,.1); }
 </style>
 </head>
 <body>
@@ -285,6 +301,7 @@ body.ambient #ambient { opacity: 1; }
 
   <div class="stage">
     <div id="home"></div>
+    <div id="back"><b></b><span></span><button>Not a game</button></div>
     <div id="cat">
       <div class="head"><button class="crumb"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>Home</button><h1></h1><div class="dots"></div></div>
       <div class="rail"><div class="track"></div></div>
@@ -425,7 +442,7 @@ function focusCat(instant) {
   setTimeout(() => apps.forEach(el => el.style.transitionDelay = '0ms'), 600);
 }
 function openCat() {
-  if (busy || !cats[ci]) return; busy = true; sfx.open();
+  if (busy || !cats[ci]) return; busy = true; sfx.open(); clearReturn();
   $$('.tile')[ci].classList.add('zoom'); $('#home').classList.add('out');
   setTimeout(() => { view = 'cat'; ai = 0; renderCat(); requestAnimationFrame(() => $('#cat').classList.add('in')); busy = false; }, 260);
 }
@@ -452,6 +469,29 @@ function launch() {
   el.classList.add('launch'); setTimeout(() => el.classList.remove('launch'), 500); sfx.launch(); buzz(.55, 140);
   'url' in a ? api().open_url(a.url) : api().launch(a.name);
 }
+
+/* ---------- back from a game (app.py calls onReturn right after onShown) ---------- */
+let moved = 0;  // counts navigation, so a slow desktop scan can't pull the user back to Home
+let returned = null;  // { name, item, text, exe, ask } while its line shows
+window.onReturn = async r => {
+  const m = moved; await reloadApps(); if (m !== moved) return;
+  view = 'home'; $('#cat').classList.remove('in'); $('#home').classList.remove('out');
+  const i = r.item ? cats.findIndex(c => c.name === 'Recent' && c.apps[0].name === r.item) : -1;
+  ci = Math.max(0, i); renderHome();
+  returned = r;
+  $('#back b').textContent = r.name; $('#back span').textContent = r.text; $('#back button').hidden = !r.ask; $('#back').classList.add('on');
+  if (i >= 0) heroArt(cats[i].apps[0].hero);
+};
+function clearReturn() {
+  moved++;
+  if (!returned) return;
+  returned = null; $('#back').classList.remove('on'); heroArt(null);
+}
+function notAGame() {
+  if (!returned || !returned.ask) return;
+  const { exe } = returned; clearReturn(); sfx.back(); api().not_a_game(exe);
+}
+$('#back button').onclick = notAGame;
 
 /* ---------- links editor (web links category, saved in config.json) ---------- */
 const L = { on: false };
@@ -734,6 +774,7 @@ function pressKey() {
   filter(); drawSearch();
 }
 async function openSearch(initial, pad) {
+  clearReturn();
   if (!S.all.length && api()) S.all = await api().search_list();
   S.on = true; S.pad = pad; S.zone = 'osk'; S.sel = 0; S.kr = 1; S.kc = 0; sfx.open();
   $('#search').classList.add('on'); $('#search').classList.toggle('pad', pad);
@@ -789,8 +830,10 @@ $('#q').addEventListener('input', () => { S.sel = 0; filter(); drawSearch(); });
 buildOsk();
 
 /* ---------- quick menu: volume, output device, UI sounds, power ---------- */
-const Q = { on: false, sel: 0, items: [], audio: null, armed: null, armT: 0, look: { accent: 'blue', background: 'ribbons' } };
+const Q = { on: false, sel: 0, items: [], audio: null, armed: null, armT: 0, look: { accent: 'blue', background: 'ribbons' }, sw: {}, ruledOut: 0 };
+const SWITCHES = { returnAfterGames: 'Return after games', clockWhenAway: 'Clock when away' };
 const ICON = {
+  returnAfterGames: '<svg viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M4 12h11a5 5 0 0 1 5 5v1"/></svg>', clockWhenAway: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>', forget: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   vol: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/></svg>',
   mute: '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6"/></svg>',
   sfx: '<svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
@@ -803,14 +846,15 @@ const ICON = {
   shutdown: '<svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 7a8 8 0 1011.4 0"/></svg>',
 };
 async function openQM() {
+  clearReturn();
   Q.on = true; Q.sel = 0; Q.armed = null; sfx.open();
   $('#qm').classList.add('on'); drawQM();
-  if (api()) { Q.audio = await api().audio(); Q.update = (await api().version()).update; drawQM(); }
+  if (api()) { const c = await api().config(); for (const k in SWITCHES) Q.sw[k] = c[k]; Q.ruledOut = c.ruledOut; Q.audio = await api().audio(); Q.update = (await api().version()).update; drawQM(); }
 }
 function closeQM() { if (!Q.on) return; Q.on = false; Q.armed = null; $('#qm').classList.remove('on'); sfx.back(); }
 function drawQM() {
   const a = Q.audio, v = a ? Math.round(a.volume * 100) : 0;
-  Q.items = [...(Q.update ? [{ k: 'update' }] : []), { k: 'vol' }, ...(a ? a.devices.map(d => ({ k: 'dev', d })) : []), { k: 'sfx' }, { k: 'claude' }, { k: 'accent' }, { k: 'background' }, { k: 'organize' }, { k: 'links' }, { k: 'reload' },
+  Q.items = [...(Q.update ? [{ k: 'update' }] : []), { k: 'vol' }, ...(a ? a.devices.map(d => ({ k: 'dev', d })) : []), { k: 'sfx' }, { k: 'claude' }, { k: 'returnAfterGames' }, { k: 'clockWhenAway' }, ...(Q.ruledOut ? [{ k: 'forget' }] : []), { k: 'accent' }, { k: 'background' }, { k: 'organize' }, { k: 'links' }, { k: 'reload' },
              { k: 'sleep', label: 'Sleep' }, { k: 'restart', label: 'Restart' }, { k: 'shutdown', label: 'Shut down' }];
   Q.sel = Math.min(Q.sel, Q.items.length - 1);
   const row = (it, i, inner) => `<div class="qi${i === Q.sel ? ' sel' : ''}${it.k === 'dev' && it.d.id === a.device ? ' cur' : ''}${Q.armed === it.k ? ' arm' : ''}" data-i="${i}">${inner}</div>`;
@@ -822,6 +866,8 @@ function drawQM() {
     if (it.k === 'dev') { if (Q.items[i - 1].k === 'vol') h += '<div class="h">Output</div>'; h += row(it, i, `<span class="dot"></span><span class="nm">${esc(it.d.name.replace(/^Speakers \((.*)\)$/, '$1'))}</span>`); }
     if (it.k === 'sfx') h += '<hr>' + row(it, i, `${ICON.sfx}<span class="nm">Sounds with mouse + keys</span><span class="sw${sfx.on ? ' on' : ''}"></span>`);
     if (it.k === 'claude') h += row(it, i, `${ICON.claude}<span class="nm">Claude usage</span><span class="sw${$('#claude').hidden ? '' : ' on'}"></span>`);
+    if (it.k in SWITCHES) h += row(it, i, `${ICON[it.k]}<span class="nm">${SWITCHES[it.k]}</span><span class="sw${Q.sw[it.k] ? ' on' : ''}"></span>`);
+    if (it.k === 'forget') h += row(it, i, ICON.forget + '<span class="nm">Forget game choices</span>');
     if (it.k === 'accent') h += '<div class="h">Look</div>' + row(it, i, `<span class="nm">Accent</span><span class="sws">${Object.entries(LOOKS).map(([k, c]) => `<i data-accent="${k}" class="${k === Q.look.accent ? 'cur' : ''}" style="background:${c[0]}"></i>`).join('')}</span>`);
     if (it.k === 'background') h += row(it, i, `<span class="nm">Background</span><span class="opt">${BACKGROUNDS[Q.look.background] || BACKGROUNDS.ribbons}</span>`) + '<hr>';
     if (it.k === 'organize') h += row(it, i, `${ICON.organize}<span class="nm">Organize desktop</span>`);
@@ -831,6 +877,7 @@ function drawQM() {
     if (it.label) h += row(it, i, `${ICON[it.k]}<span class="nm">${Q.armed === it.k ? `Press again to ${it.label.toLowerCase()}` : it.label}</span>`);
   });
   $('#qm').innerHTML = h;
+  const cur = $('#qm .sel'); if (cur) cur.scrollIntoView({ block: 'nearest' });  // the menu scrolls on small screens
   $$('#qm .qi').forEach(el => {
     el.onmouseenter = () => { Q.sel = +el.dataset.i; $$('#qm .qi').forEach((x, j) => x.classList.toggle('sel', j === Q.sel)); };
     el.onclick = e => {
@@ -866,6 +913,8 @@ async function qmAct(cmd) {
   if (it.k === 'dev') { await api().set_device(it.d.id); Q.audio = await api().audio(); sfx.move(); return drawQM(); }
   if (it.k === 'sfx') { sfx.toggle(); return drawQM(); }
   if (it.k === 'claude') { await api().set_claude_widget($('#claude').hidden); await claude(); sfx.move(); return drawQM(); }
+  if (it.k in SWITCHES) { Q.sw[it.k] = !Q.sw[it.k]; await api().set_switch(it.k, Q.sw[it.k]); sfx.move(); return drawQM(); }
+  if (it.k === 'forget') { await api().forget_games(); Q.ruledOut = 0; sfx.move(); return drawQM(); }
   if (it.k === 'update') { closeQM(); return api().open_url(Q.update.url); }
   if (it.k === 'links') return openLinks();
   if (it.k === 'reload') { closeQM(); return api().restart(); }
@@ -888,8 +937,9 @@ $('#qmBtn').onclick = () => Q.on ? closeQM() : openQM();
 document.addEventListener('mousedown', e => { if (Q.on && !e.target.closest('#qm') && !e.target.closest('#qmBtn')) closeQM(); });
 
 /* ---------- idle ambient mode ---------- */
-let idleMs = 3 * 60000, lastInput = Date.now(), ambient = false;
+let idleMs = 3 * 60000, lastInput = Date.now(), ambient = false, away = false;  // away: the clock app.py opened by itself; app.py also ends it
 function activity() {  // returns true if this input only woke the screen (so it shouldn't also do something)
+  if (away) return true;
   lastInput = Date.now();
   if (!ambient) return false;
   ambient = false; document.body.classList.remove('ambient'); return true;
@@ -900,6 +950,7 @@ setInterval(() => {
 }, 1000);
 for (const ev of ['keydown', 'mousedown', 'wheel', 'contextmenu'])
   addEventListener(ev, e => { if (activity()) { e.preventDefault(); e.stopImmediatePropagation(); } }, { capture: true, passive: false });
+for (const ev of ['mouseup', 'click', 'dblclick']) addEventListener(ev, e => { if (away) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 let lastMouse = null, realMove = null, hoverPx = 999;  // hoverPx = pointer travel since hover last moved the row  // realMove = the latest mousemove where the pointer actually moved (not a layout shift)
 addEventListener('mousemove', e => { const p = e.screenX + ',' + e.screenY; if (lastMouse && p !== lastMouse) { realMove = e; const [x, y] = lastMouse.split(',').map(Number); hoverPx += Math.hypot(e.screenX - x, e.screenY - y); activity(); inputMode('mouse'); if (D.on) { D.on = false; drawDock(); } } lastMouse = p; }, true);
 
@@ -912,7 +963,7 @@ const PAD = {
                  y: SVG('<path d="M12 4.5l8 14H4z"/>'), lb: 'L1', rb: 'R1', menu: 'Options', view: 'Share' },
   xbox: { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', menu: 'Menu', view: 'View' },
 };
-const KEY = { a: 'Enter', b: 'Esc', y: 'Type', lb: 'Shift Tab', rb: 'Tab', lr: '← →' };
+const KEY = { a: 'Enter', b: 'Esc', x: 'Del', y: 'Type', lb: 'Shift Tab', rb: 'Tab', lr: '← →' };
 function hints() {
   let items = [];  // [glyph id, label]
   if (!shown || ambient) items = [];
@@ -930,7 +981,7 @@ function hints() {
                                          : [['a', 'Launch'], ['b', 'Close']];
   else if (D.on) items = [['lr', 'Choose'], ['a', 'Select'], ['b', 'Back']];
   else if (view === 'cat') items = [['lr', 'Choose'], ['a', 'Launch'], ['lb', ''], ['rb', 'Category'], ['b', 'Back']];
-  else items = [['lr', 'Choose'], ['a', 'Open'], ['y', 'Search'], ['menu', 'Quick menu']];
+  else items = [['lr', 'Choose'], ['a', 'Open'], ...(returned && returned.ask ? [['x', 'Not a game']] : []), ['y', 'Search'], ['menu', 'Quick menu']];
   const g = k => { const v = mode === 'pad' ? (k === 'lr' ? null : PAD[padStyle][k]) : KEY[k]; return v ? `<i class="gl ${mode === 'pad' ? padStyle + ' b-' + k : 'key'}">${v}</i>` : null; };
   let html = '', pend = '';
   for (const [k, label] of items) { const gl = g(k); if (!gl) continue; if (!label) { pend += gl; continue; } html += `<span>${pend}${gl}${esc(label)}</span>`; pend = ''; }
@@ -943,6 +994,8 @@ function nav(cmd) {
   if (L.on || O.on) return edNav(cmd);
   if (Q.on) return qmNav(cmd);
   if (S.on) return searchNav(cmd);
+  if (cmd === 'notgame') return notAGame();
+  clearReturn();
   if (cmd === 'menu') return openQM();
   if (cmd === 'search') return openSearch('', true);
   if (D.on) return dockNav(cmd);
@@ -983,6 +1036,7 @@ addEventListener('keydown', e => {
     return;
   }
   if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); return openSearch(e.key, false); }
+  if (e.key === 'Delete') return notAGame();
   if (e.key === 'Escape' && view === 'home' && !D.on) return api() && api().hide();  // Esc on home = show desktop (keyboard only)
   const m = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Enter: 'ok', ' ': 'ok', Escape: 'back', Backspace: 'back' }[e.key];
   if (e.key === 'Tab') { e.preventDefault(); return view === 'cat' ? nav(e.shiftKey ? 'prevcat' : 'nextcat') : null; }
@@ -1007,12 +1061,13 @@ let padQuiet = 0;
   const held = {}; let repeatAt = 0, xi = [];
   // XInput pads read by Python: WebView2's Gamepad API only sees input while the page has focus
   setTimeout(async function xpoll() {  // started after the script finishes (it reads `shown`, declared further down)
-    try { if (shown && api()) xi = await api().pad() || []; } catch (e) { xi = []; }
+    try { if (shown && !away && api()) xi = await api().pad() || []; } catch (e) { xi = []; }
     setTimeout(xpoll, shown ? 4 : 500);  // presses between reads are latched by the backend, so none are lost
   });
   function poll(now) {
     if (!shown) return setTimeout(() => requestAnimationFrame(poll), 500);  // idle while hidden
     requestAnimationFrame(poll);
+    if (away) return;  // app.py watches the pads itself
     const pads = [...(navigator.getGamepads ? navigator.getGamepads() : [])].filter(Boolean).concat(xi); if (!pads.length) return;
     const gp = {  // every pad at once: buttons OR'd, the stick pushed furthest wins
       buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: pads.some(p => p.buttons[i]?.pressed ?? p.buttons[i] === true) })),
@@ -1032,7 +1087,7 @@ let padQuiet = 0;
     const map = L.on || O.on ? [[0, 'ok'], [1, 'back'], [2, 'space'], [9, 'menu'], [8, 'close']]
               : Q.on ? [[0, 'ok'], [1, 'back'], [9, 'menu']]
               : S.on ? [[0, 'ok'], [1, 'back'], [2, 'space'], [3, 'swap'], [9, 'launch'], [8, 'close']]
-                     : [[0, 'ok'], [1, 'back'], [3, 'search'], [9, 'menu'],
+                     : [[0, 'ok'], [1, 'back'], [2, 'notgame'], [3, 'search'], [9, 'menu'],
                         [5, view === 'home' ? 'right' : 'nextcat'], [4, view === 'home' ? 'left' : 'prevcat']];
     // View + Menu together hides MongoFE (the backend opens it with the same chord), and nothing else fires for it
     if (b(8) && b(9) && !held.chord) { held.chord = true; held[8] = held[9] = false; return api() && api().hide(); }
@@ -1102,7 +1157,8 @@ async function reloadApps() {
 }
 let shown = true;
 window.onShown = () => {
-  shown = true; bg.pause(false); lastInput = Date.now(); ambient = false; document.body.classList.remove('ambient');
+  shown = true; away = false; bg.pause(false); lastInput = Date.now(); ambient = false; document.body.classList.remove('ambient', 'away', 'seen', 'leaving');
+  clearReturn();
   padQuiet = performance.now() + 600; D.on = false; drawDock();
   poll(); claude(); refreshWins(); reloadApps();
   if (Q.on) { Q.on = false; $('#qm').classList.remove('on'); }
@@ -1112,7 +1168,14 @@ window.onShown = () => {
   if (O.on && !O.busy) { O.on = false; $('#org').classList.remove('on'); }
   if (view === 'cat') closeCat();
 };
-window.onHidden = () => { shown = false; bg.pause(true); };
+window.onHidden = () => {
+  shown = false; bg.pause(true); clearReturn();
+  if (away) { away = ambient = false; document.body.classList.remove('ambient', 'away', 'seen', 'leaving'); }
+};
+window.onAway = () => { away = ambient = shown = true; document.body.classList.add('ambient', 'away'); bg.pause(false); poll(); };  // still hidden
+window.onAwayShown = () => away && document.body.classList.add('seen');
+window.onAwayBack = () => { away = ambient = false; lastInput = Date.now(); document.body.classList.remove('ambient', 'away', 'seen', 'leaving'); };  // it was open behind other windows
+window.onAwayEnd = () => away && document.body.classList.add('leaving');
 addEventListener('blur', () => api() && api().blurred());
 addEventListener('focus', () => api() && api().focused());
 addEventListener('pywebviewready', async () => {

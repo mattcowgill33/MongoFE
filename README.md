@@ -9,6 +9,9 @@ Full-screen desktop launcher for Windows (pywebview): PS5-style ambient UI on th
 - **Recent** (last 6 launched) comes first on Home
 - **Library**: installed Steam and Epic games show up even without a desktop shortcut (Steam cover art, read locally)
 - Focusing a Steam game fades its hero art in behind everything
+- Quit a game and MongoFE comes back by itself, with that game first and how long you played. Steam and Epic games count right away, and so do games in a desktop column named Games; anything else counts once it has been full screen for 5 minutes. Wrong guess? Press **Not a game**. It stays away if you click or type first.
+- Leave the PC for 5 minutes (`awayMinutes` in config.json) and the clock fades in, never over a game, a video or a call. Mouse or keyboard puts everything back as it was; a controller opens Home.
+- Both can be switched off in the quick menu
 - Couch mode: once a controller is used, tiles get bigger and the widgets step back; the mouse brings the compact layout back
 - Quick menu → Look: accent colour (6 presets) and background (light ribbons, soft glow, stars, plain), also on the dashboard
 - The dock shows the controller's battery level (pads that report it)

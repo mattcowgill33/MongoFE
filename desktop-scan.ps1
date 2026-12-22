@@ -44,9 +44,11 @@ public static class DeskScan {
     return list; }
 }
 '@
+$shell = New-Object -ComObject WScript.Shell
 $items = foreach ($i in [DeskScan]::Scan()) {
   $dir = [IO.Directory]::Exists($i.file)  # folders keep their full name ("v1.2 stuff" has no extension to drop)
   if ($dir -or [IO.Path]::GetExtension($i.file) -in '.lnk', '.url', '.exe') {
-    [pscustomobject]@{ name = $(if ($dir) { [IO.Path]::GetFileName($i.file) } else { [IO.Path]::GetFileNameWithoutExtension($i.file) }); file = $i.file; x = $i.x; y = $i.y } }
+    [pscustomobject]@{ name = $(if ($dir) { [IO.Path]::GetFileName($i.file) } else { [IO.Path]::GetFileNameWithoutExtension($i.file) }); file = $i.file; x = $i.x; y = $i.y
+      target = $(if (-not $dir -and $i.file -like '*.lnk') { try { $shell.CreateShortcut($i.file).TargetPath } catch { '' } } else { '' }) } }
 }
 @{ spacing = @([DeskScan]::Spacing.X, [DeskScan]::Spacing.Y); items = @($items) } | ConvertTo-Json -Depth 4 -Compress
