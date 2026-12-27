@@ -194,4 +194,41 @@ class Coming(unittest.TestCase):
         with mock.patch.object(app, "ROOT", Path(tempfile.gettempdir())): self.assertEqual(self.c.safe_step(), 1)
 
 
+
+class ClaudeLogs(unittest.TestCase):
+    """The logs can be many GB, and both screens ask every 30 s for as long as MongoFE or its clock is showing."""
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.home)
+        (self.home / ".claude" / "projects" / "p").mkdir(parents=True); self.log = self.home / ".claude" / "projects" / "p" / "a.jsonl"
+        for p in (mock.patch.object(app.Path, "home", return_value=self.home), mock.patch.dict(app.CFG, {"claudeHistoryDays": 14, "claudeLimitTokens": 1000})):
+            p.start(); self.addCleanup(p.stop)
+        self.usage = app.ClaudeUsage()
+    def line(self, i, tokens=10, days=0):
+        ts = (app.datetime.now(app.timezone.utc) - app.timedelta(days=days)).isoformat().replace("+00:00", "Z")
+        return json.dumps({"type": "assistant", "requestId": f"r{i}", "timestamp": ts, "message": {"id": f"m{i}", "usage": {"input_tokens": tokens}}}) + "\n"
+    def add(self, text, f=None):
+        with open(f or self.log, "a", encoding="utf-8", newline="") as fh: fh.write(text)
+    def used(self): self.usage.at = 0; return self.usage.read()["used"]
+
+    def test_only_reads_what_was_added(self):
+        self.add(self.line(1) * 3 + self.line(2)); self.assertEqual(self.used(), 20)  # a repeated message counts once
+        size = self.log.stat().st_size; self.add(self.line(3))
+        with mock.patch.object(app.json, "loads", wraps=json.loads) as parsed: self.assertEqual(self.used(), 30)
+        self.assertEqual(parsed.call_count, 1); self.assertGreater(self.usage.offsets[str(self.log)], size)
+    def test_half_written_line_is_read_once_complete(self):
+        self.add(self.line(1)); half = self.line(2); self.add(half[:40]); self.assertEqual(self.used(), 10); self.add(half[40:]); self.assertEqual(self.used(), 20)
+    def test_replaced_file_is_read_again(self):
+        self.add(self.line(1) + self.line(2)); self.used(); self.log.write_text(self.line(3), encoding="utf-8"); self.assertEqual(self.used(), 30)
+    def test_message_copied_to_another_session_counts_once(self):
+        self.add(self.line(1)); self.add(self.line(1), self.log.with_name("b.jsonl")); self.assertEqual(self.used(), 10)
+    def test_old_messages_and_damaged_lines_are_ignored(self):
+        self.add(self.line(1, days=20) + '{"usage" broken\n' + self.line(2)); self.assertEqual(self.used(), 10); self.assertEqual(len(self.usage.seen), 1)
+    def test_both_screens_share_one_read(self):
+        self.add(self.line(1)); reads = []; scan = self.usage._scan
+        self.usage._scan = lambda since: (reads.append(1), app.time.sleep(.1), scan(since))
+        t = [app.threading.Thread(target=self.usage.read) for _ in range(5)]
+        for x in t: x.start()
+        for x in t: x.join()
+        self.assertEqual(len(reads), 1)
+
 if __name__ == "__main__": unittest.main()

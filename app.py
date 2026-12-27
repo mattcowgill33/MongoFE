@@ -324,30 +324,47 @@ class Media:
 
 
 # ---------- Claude Code usage (this PC's session logs only) ----------
-def claude_usage():
+class ClaudeUsage:
+    """Reads each session log once, then only what was added. The logs reach many GB and both screens ask every 30 s:
+    re-reading them all took 13 s of CPU each time, and once a round took over 30 s the calls piled up until MongoFE hung."""
+    def __init__(self): self.lock, self.at, self.result, self.offsets, self.seen = threading.Lock(), 0.0, None, {}, {}
+
+    def read(self):
+        with self.lock:  # a second caller waits and gets the same answer
+            if time.time() - self.at > 20:
+                since = datetime.now(timezone.utc) - timedelta(days=CFG.get("claudeHistoryDays", 14))
+                self._scan(since)
+                self.seen = {k: e for k, e in self.seen.items() if e[0] >= since}
+                self.result, self.at = usage_blocks(sorted(self.seen.values())), time.time()
+            return self.result
+
+    def _scan(self, since):
+        for f in (Path.home() / ".claude" / "projects").rglob("*.jsonl"):
+            try:
+                st, name = f.stat(), str(f); start = self.offsets.get(name, 0)
+                if st.st_size < start: start = 0  # replaced by a shorter file
+                if st.st_size == start or st.st_mtime < since.timestamp(): continue
+                with open(f, "rb") as fh:
+                    fh.seek(start)
+                    for line in fh:
+                        if not line.endswith(b"\n"): break  # still being written: next time
+                        start += len(line)
+                        if b'"usage"' in line: self._add(line, since)
+                self.offsets[name] = start
+            except OSError: pass
+
+    def _add(self, line, since):
+        try:
+            d = json.loads(line); m = d.get("message") or {}; u = m.get("usage")
+            if not u or d.get("type") != "assistant": return
+            ts = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00"))
+            if ts >= since: self.seen.setdefault((m.get("id"), d.get("requestId")), (ts, u.get("input_tokens", 0) + u.get("output_tokens", 0) + u.get("cache_creation_input_tokens", 0)))
+        except Exception: pass  # a damaged line
+
+
+def usage_blocks(entries):
     """Tokens per 5-hour block: a block starts at the hour of the first message after the previous
     block ended. Cache reads are not counted."""
-    since = datetime.now(timezone.utc) - timedelta(days=CFG.get("claudeHistoryDays", 14))
-    seen, entries = set(), []
-    for f in (Path.home() / ".claude" / "projects").rglob("*.jsonl"):
-        if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since: continue
-        try:
-            with open(f, encoding="utf-8", errors="ignore") as fh:
-                for line in fh:
-                    if '"usage"' not in line: continue
-                    try: d = json.loads(line)
-                    except Exception: continue
-                    m = d.get("message") or {}; u = m.get("usage")
-                    if not u or d.get("type") != "assistant": continue
-                    key = (m.get("id"), d.get("requestId"))
-                    if key in seen: continue
-                    seen.add(key)
-                    ts = datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00"))
-                    if ts < since: continue
-                    entries.append((ts, u.get("input_tokens", 0) + u.get("output_tokens", 0) + u.get("cache_creation_input_tokens", 0)))
-        except OSError:
-            pass
-    entries.sort()
     blocks = []
     for ts, tok in entries:
         if not blocks or ts >= blocks[-1][1]:
@@ -361,6 +378,9 @@ def claude_usage():
     return {"used": used, "limit": limit, "pct": min(used / limit, 1.5),
             "resetIn": (active[1] - now).total_seconds() if active else None,
             "history": [{"start": b[0].timestamp(), "tokens": b[2], "active": b is active} for b in blocks[-10:]]}
+
+
+claude_usage = ClaudeUsage().read
 
 
 # ---------- audio (volume, mute, default output) ----------
